@@ -83,13 +83,13 @@ impl Gpu {
             },
             None,
         ))
-        .map_err(|e| text2!("Ekran kartı açılamadı: {}", "Could not open the graphics card: {}", e))?;
+        .map_err(|e| crate::text2!("Ekran kartı açılamadı: {}", "Could not open the graphics card: {}", e))?;
         let lost = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = lost.clone();
         device.set_device_lost_callback(move |reason, message| {
             // Uygulama kapanırken aygıtın bırakılması da buraya düşer; o zaman kimse bakmaz.
             if !matches!(reason, wgpu::DeviceLostReason::Destroyed) {
-                note!("ekran kartı aygıtı kayboldu: {}", "graphics device lost: {}", message);
+                crate::note!("ekran kartı aygıtı kayboldu: {}", "graphics device lost: {}", message);
             }
             flag.store(true, std::sync::atomic::Ordering::Relaxed);
         });
@@ -99,7 +99,7 @@ impl Gpu {
         let counter = errors.clone();
         device.on_uncaptured_error(Box::new(move |e| {
             if counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
-                note!("ekran kartı hatası: {}", "graphics error: {}", e);
+                crate::note!("ekran kartı hatası: {}", "graphics error: {}", e);
             }
         }));
         Ok(Gpu { adapter, device, queue, lost, errors })
