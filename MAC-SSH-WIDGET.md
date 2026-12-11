@@ -1,31 +1,41 @@
 # macOS Widget + SSH Remote Monitoring
 
-This branch adds experimental support for running PC Aquarium as a **desktop widget** on macOS while pulling process and network data from a **remote Linux server over SSH**.
+This branch adds support for running PC Aquarium while pulling process and network data from a **remote Linux server over SSH**.
 
-## Status
+## How to enable remote mode
 
-- SSH sampler (`src/sys/remote.rs`) is implemented.
-- Windowed / widget mode is the intended target (no wallpaper, no screensaver).
-- Full integration into `main.rs` (CLI flags for host/user/key, automatic use of remote sampler on non-Windows) is still in progress.
-
-## Quick usage idea
+Set the environment variable before launching:
 
 ```bash
-# On macOS
-cargo build --release
+# Basic
+export PC_AQUARIUM_REMOTE=user@your-linux-server
 
-# Then run with remote config (CLI flags to be added):
-# ./target/release/pc-aquarium --remote user@host --key ~/.ssh/id_ed25519
+# With custom port
+export PC_AQUARIUM_REMOTE=user@your-linux-server:2222
+
+# With specific SSH key
+export PC_AQUARIUM_SSH_KEY=~/.ssh/id_ed25519
+export PC_AQUARIUM_REMOTE=user@host
+
+# Then run normally (windowed mode)
+cargo run --release
+# or
+./target/release/pc-aquarium
 ```
 
-## What still needs to be done
+If `PC_AQUARIUM_REMOTE` is not set, it falls back to local process sampling (as in the original Windows version).
 
-1. Wire `RemoteSampler` into the main app loop (replace or complement `Sampler` from `procs.rs` when `--remote` is given).
-2. Add CLI arguments:
-   - `--remote user@host[:port]`
-   - `--ssh-key path`
-   - `--ssh-password` (or prefer key/agent)
-3. Make the window a fixed-size borderless widget (~1/4 screen) by default on macOS.
-4. Improve process grouping and country flag lookup for remote connections.
+## What works now
 
-Feel free to continue from here or ask for the next commits.
+- Background thread connects via SSH and samples `ps` + `ss`/`netstat` + `free` every ~1.8 seconds.
+- Builds a `Snapshot` compatible with the rest of the aquarium simulation.
+- Fish appear based on remote processes (size = memory, speed = CPU).
+
+## Still to do
+
+- Proper CLI flags instead of environment variables.
+- Borderless fixed-size widget window on macOS (~1/4 of the screen).
+- Better process categorization and country flags for remote connections.
+- Error handling / reconnect logic.
+
+The windowed mode already exists (`--window` or just run without wallpaper flags). On macOS you can resize the window to ~quarter screen manually for now.
