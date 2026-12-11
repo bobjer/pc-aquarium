@@ -5,6 +5,7 @@ pub mod geo;
 #[cfg(windows)]
 pub mod net;
 pub mod procs;
+pub mod remote;
 #[cfg(windows)]
 pub mod screens;
 pub mod settings;
