@@ -7,7 +7,7 @@ readme = "README.md"
 license = "MIT"
 keywords = ["aquarium", "wallpaper", "wgpu", "windows", "system-monitor"]
 categories = ["visualization", "graphics"]
-default-run = "pc-aquarium"
+default-run = "widget"
 
 [dependencies]
 wgpu = "24"
