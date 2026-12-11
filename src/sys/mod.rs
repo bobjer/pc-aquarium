@@ -16,6 +16,11 @@ pub mod vsync;
 #[cfg(windows)]
 pub mod wallpaper;
 
+#[cfg(not(windows))]
+pub use stubs::{screens, tray, vsync, wallpaper};
+#[cfg(not(windows))]
+mod stubs;
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Category {
     Browser,
