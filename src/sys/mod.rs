@@ -17,9 +17,9 @@ pub mod vsync;
 pub mod wallpaper;
 
 #[cfg(not(windows))]
-pub use stubs::{screens, tray, vsync, wallpaper};
-#[cfg(not(windows))]
 mod stubs;
+#[cfg(not(windows))]
+pub use stubs::{screens, tray, vsync, wallpaper};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Category {
@@ -211,7 +211,7 @@ pub fn process_memory_mb() -> (f32, f32) {
 pub fn memory_mark(stage_tr: &str, stage_en: &str) {
     if std::env::var_os("PC_AQUARIUM_MEM").is_some() {
         let (ws, private) = process_memory_mb();
-        note!("bellek [{}]: çalışma kümesi {:.0} MB, özel {:.0} MB", "memory [{}]: working set {:.0} MB, private {:.0} MB", tr(stage_tr, stage_en), ws, private);
+        crate::note!("bellek [{}]: çalışma kümesi {:.0} MB, özel {:.0} MB", "memory [{}]: working set {:.0} MB, private {:.0} MB", tr(stage_tr, stage_en), ws, private);
     }
 }
 
