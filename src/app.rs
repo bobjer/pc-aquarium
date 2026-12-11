@@ -14,6 +14,7 @@ use crate::scene::env::floor_height;
 use crate::scene::{self, Camera, SURFACE_Y};
 use crate::sim::World;
 use crate::sys::demo::Demo;
+use crate::sys::remote::{RemoteConfig, RemoteSampler};
 use crate::sys::{self, procs, Category, Snapshot};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,7 +54,40 @@ impl Drop for Source {
 fn real_source() -> Source {
     let (tx, rx) = channel();
     let stop = Arc::new(AtomicBool::new(false));
-    procs::spawn(tx, stop.clone(), Duration::from_millis(1500), Box::new(|| {}));
+
+    // Remote Linux via SSH if PC_AQUARIUM_REMOTE=user@host[:port] is set
+    if let Ok(spec) = std::env::var("PC_AQUARIUM_REMOTE") {
+        let mut config = RemoteConfig::default();
+        if let Some((user, rest)) = spec.split_once('@') {
+            config.user = user.to_string();
+            if let Some((host, port)) = rest.split_once(':') {
+                config.host = host.to_string();
+                config.port = port.parse().unwrap_or(22);
+            } else {
+                config.host = rest.to_string();
+            }
+        } else {
+            config.host = spec;
+        }
+        if let Ok(key) = std::env::var("PC_AQUARIUM_SSH_KEY") {
+            config.key_path = Some(key);
+        }
+
+        let stop_clone = stop.clone();
+        std::thread::spawn(move || {
+            let mut sampler = RemoteSampler::new(config);
+            while !stop_clone.load(Ordering::Relaxed) {
+                match sampler.sample() {
+                    Ok(snap) => { let _ = tx.send(snap); }
+                    Err(e) => { eprintln!("remote sample error: {e}"); }
+                }
+                std::thread::sleep(Duration::from_millis(1800));
+            }
+        });
+    } else {
+        procs::spawn(tx, stop.clone(), Duration::from_millis(1500), Box::new(|| {}));
+    }
+
     Source::Real { rx, stop }
 }
 
