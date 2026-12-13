@@ -40,6 +40,7 @@ pub struct Fish {
     pub bend: f32,
     pub pect: f32,
     pub activity: f32,
+    pub disk_activity: f32,
     pub state: State,
     pub age: f32,
     pub seed: u32,
@@ -118,11 +119,22 @@ pub const WHALE_MB: f32 = 2000.0;
 pub const WHALE_BACK_MB: f32 = 1600.0;
 
 /// Tanınmayan programların türleri: adın özetine göre hep aynısı seçilir.
-const OTHERS: [SpeciesId; 7] = [SpeciesId::Bream, SpeciesId::BlueTang, SpeciesId::YellowTang, SpeciesId::Idol, SpeciesId::Bream, SpeciesId::Clown, SpeciesId::Bonito];
+const OTHERS: [SpeciesId; 7] = [
+    SpeciesId::Bream,
+    SpeciesId::BlueTang,
+    SpeciesId::YellowTang,
+    SpeciesId::Idol,
+    SpeciesId::Bream,
+    SpeciesId::Clown,
+    SpeciesId::Bonito,
+];
 
 pub fn species_for(cat: Category, key: &str, mem_mb: f32) -> SpeciesId {
     let h = hash_str(key);
-    let ordinary = matches!(cat, Category::Dev | Category::Chat | Category::Media | Category::Office | Category::Other);
+    let ordinary = matches!(
+        cat,
+        Category::Dev | Category::Chat | Category::Media | Category::Office | Category::Other
+    );
     if mem_mb >= WHALE_MB && ordinary {
         return SpeciesId::Whale; // 2 GB'ı aşan her sıradan program balinadır
     }
@@ -132,7 +144,9 @@ pub fn species_for(cat: Category, key: &str, mem_mb: f32) -> SpeciesId {
         Category::SystemHost => SpeciesId::Sardine,
         Category::Dev => SpeciesId::Bonito,
         Category::Chat => SpeciesId::Clown,
-        Category::Media => [SpeciesId::BlueTang, SpeciesId::YellowTang, SpeciesId::Idol][(h % 3) as usize],
+        Category::Media => {
+            [SpeciesId::BlueTang, SpeciesId::YellowTang, SpeciesId::Idol][(h % 3) as usize]
+        }
         Category::Office => SpeciesId::Bream,
         Category::Core => SpeciesId::Grouper,
         Category::Graphics => SpeciesId::Manta,
@@ -158,12 +172,53 @@ pub fn species_now(current: SpeciesId, cat: Category, key: &str, mem_mb: f32) ->
 pub const BASE_MB: f32 = 50.0;
 
 fn target_len(sp: &Species, mem_mb: f32) -> f32 {
-    let k = (mem_mb.max(0.25) / BASE_MB).powf(0.3).clamp(sp.beh.min_scale, sp.beh.max_scale);
+    let k = (mem_mb.max(0.25) / BASE_MB)
+        .powf(0.3)
+        .clamp(sp.beh.min_scale, sp.beh.max_scale);
     sp.beh.base_len * k
 }
 
 fn activity_for(cpu: f32) -> f32 {
     1.0 - (-cpu.max(0.0) / 8.0).exp()
+}
+
+/// Disk G/Ç yoğunluğu (0..100%) → derinlik tercihi (0 = derin/arka, 1 = ön cam/ekrana yakın).
+fn disk_activity_for(disk_pct: f32) -> f32 {
+    1.0 - (-disk_pct.max(0.0) / 10.0).exp()
+}
+
+/// Closest points between segments p1-q1 and p2-q2 (Ericson, Real-Time Collision Detection 5.1.9).
+fn closest_points(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (Vec3, Vec3) {
+    let (d1, d2, r) = (q1 - p1, q2 - p2, p1 - p2);
+    let (a, e, f) = (d1.dot(d1), d2.dot(d2), d2.dot(r));
+    let (s, t) = if a <= 1e-8 && e <= 1e-8 {
+        (0.0, 0.0)
+    } else if a <= 1e-8 {
+        (0.0, (f / e).clamp(0.0, 1.0))
+    } else {
+        let c = d1.dot(r);
+        if e <= 1e-8 {
+            ((-c / a).clamp(0.0, 1.0), 0.0)
+        } else {
+            let b = d1.dot(d2);
+            let denom = a * e - b * b;
+            let mut s = if denom > 1e-8 {
+                ((b * f - c * e) / denom).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let mut t = (b * s + f) / e;
+            if t < 0.0 {
+                t = 0.0;
+                s = (-c / a).clamp(0.0, 1.0);
+            } else if t > 1.0 {
+                t = 1.0;
+                s = ((b - c) / a).clamp(0.0, 1.0);
+            }
+            (s, t)
+        }
+    };
+    (p1 + d1 * s, p2 + d2 * t)
 }
 
 /// Hedefe "varıldı" sayılan uzaklık. Boyla doğru orantılı olsaydı balina için her hedef
@@ -222,7 +277,13 @@ impl World {
         (yc, hw, hh)
     }
 
-    fn pick_goal(&mut self, sp_index: usize, len: f32, around: Option<(Vec3, f32)>, home: Option<[f32; 3]>) -> Vec3 {
+    fn pick_goal(
+        &mut self,
+        sp_index: usize,
+        len: f32,
+        around: Option<(Vec3, f32)>,
+        home: Option<[f32; 3]>,
+    ) -> Vec3 {
         let beh = self.species[sp_index].beh;
         for _ in 0..12 {
             let (x, y, z);
@@ -236,15 +297,27 @@ impl World {
                 // Büyük balık yuvasından daha uzağa açılır: akvaryumu boydan boya geçer. Yoksa
                 // dönüş çemberi yuvasının çevresine sığmaz ve aynı yerde dönüp durur.
                 let big = saturate((len - 2.0) / 4.0);
-                let (sx, sy, sz) = (lerp(0.6, 1.4, big), lerp(0.4, 0.6, big), lerp(0.3, 0.6, big));
+                let (sx, sy, sz) = (
+                    lerp(0.6, 1.4, big),
+                    lerp(0.4, 0.6, big),
+                    lerp(0.3, 0.6, big),
+                );
                 let (fx, fy, fz) = match home {
-                    Some(h) => ((h[0] + self.rng.sym() * sx).clamp(-1.0, 1.0), (h[1] + self.rng.sym() * sy).clamp(0.0, 1.0), (h[2] + self.rng.sym() * sz).clamp(0.0, 1.0)),
+                    Some(h) => (
+                        (h[0] + self.rng.sym() * sx).clamp(-1.0, 1.0),
+                        (h[1] + self.rng.sym() * sy).clamp(0.0, 1.0),
+                        (h[2] + self.rng.sym() * sz).clamp(0.0, 1.0),
+                    ),
                     None => (self.rng.sym(), self.rng.f32(), self.rng.f32()),
                 };
                 z = lerp(beh.z_range.0, beh.z_range.1, fz);
                 let (_, hw, _) = self.frustum(z);
                 x = fx * (hw * 0.9 - len * 0.5).max(1.5);
-                y = lerp(crate::scene::FLOOR_Y + 0.6, SURFACE_Y - 0.6, lerp(beh.y_range.0, beh.y_range.1, fy));
+                y = lerp(
+                    crate::scene::FLOOR_Y + 0.6,
+                    SURFACE_Y - 0.6,
+                    lerp(beh.y_range.0, beh.y_range.1, fy),
+                );
             }
             let (yc, _, hh) = self.frustum(z);
             let lo = (floor_height(x, z) + 0.45 + len * 0.3).max(yc - hh * 0.93);
@@ -253,7 +326,11 @@ impl World {
                 continue;
             }
             let p = Vec3::new(x, y.clamp(lo, hi), z);
-            if self.obstacles.iter().all(|o| o.pos.distance(p) > o.r + len * 0.6 + 0.3) {
+            if self
+                .obstacles
+                .iter()
+                .all(|o| o.pos.distance(p) > o.r + len * 0.6 + 0.3)
+            {
                 return p;
             }
         }
@@ -262,12 +339,24 @@ impl World {
 
     fn spawn(&mut self, info: ProcEntry, entering: bool) {
         // Sürüye katılan her program sardalyadır; ötekiler ailesine göre tür alır.
-        let sid = if info.school { SpeciesId::Sardine } else { species_for(info.category, &info.name, info.mem_mb) };
+        let sid = if info.school {
+            SpeciesId::Sardine
+        } else {
+            species_for(info.category, &info.name, info.mem_mb)
+        };
         let si = sid.index();
         let seed = (hash_str(&info.key) & 0xffff_ffff) as u32;
         let tlen = target_len(&self.species[si], info.mem_mb);
-        let home = [hash2(seed as i32, 1, 11) * 2.0 - 1.0, hash2(seed as i32, 2, 11), hash2(seed as i32, 3, 11)];
-        let goal = if info.school { self.school_goal + self.rng.in_sphere() * 2.5 } else { self.pick_goal(si, tlen, None, Some(home)) };
+        let home = [
+            hash2(seed as i32, 1, 11) * 2.0 - 1.0,
+            hash2(seed as i32, 2, 11),
+            hash2(seed as i32, 3, 11),
+        ];
+        let goal = if info.school {
+            self.school_goal + self.rng.in_sphere() * 2.5
+        } else {
+            self.pick_goal(si, tlen, None, Some(home))
+        };
         let (pos, fwd, state) = if entering {
             // Ekranın yan kenarının dışından yüzerek girer.
             let side = if self.rng.chance(0.5) { -1.0 } else { 1.0 };
@@ -276,15 +365,26 @@ impl World {
             (p, Vec3::new(-side, 0.0, 0.0), State::Entering)
         } else {
             let a = self.rng.range(0.0, TAU);
-            (goal, Vec3::new(a.cos(), 0.0, a.sin() * 0.4).normalize(), State::Roaming)
+            (
+                goal,
+                Vec3::new(a.cos(), 0.0, a.sin() * 0.4).normalize(),
+                State::Roaming,
+            )
         };
         let mut r = Rng::new(seed as u64);
-        let tint = [1.0 + r.sym() * 0.07, 1.0 + r.sym() * 0.06, 1.0 + r.sym() * 0.07];
+        let tint = [
+            1.0 + r.sym() * 0.07,
+            1.0 + r.sym() * 0.06,
+            1.0 + r.sym() * 0.07,
+        ];
         let id = self.next_id;
         self.next_id += 1;
         self.by_key.insert(info.key.clone(), id);
         let school = info.school;
         let activity = activity_for(info.cpu);
+        let disk_activity = disk_activity_for(info.disk_pct);
+        let mut home = home;
+        home[2] = lerp(0.18, 0.96, disk_activity);
         self.fish.push(Fish {
             id,
             info,
@@ -302,11 +402,16 @@ impl World {
             bend: 0.0,
             pect: r.range(0.0, TAU),
             activity,
+            disk_activity,
             state,
             age: 0.0,
             seed,
             hover: 0.0,
-            goal: if entering { goal } else { goal + Vec3::new(a_small(&mut r), 0.0, 0.0) },
+            goal: if entering {
+                goal
+            } else {
+                goal + Vec3::new(a_small(&mut r), 0.0, 0.0)
+            },
             goal_timer: r.range(2.0, 9.0),
             goal_age: 0.0,
             home,
@@ -345,13 +450,19 @@ impl World {
                     if let Some(f) = self.fish.iter_mut().find(|f| f.id == id) {
                         // Tür yalnızca doğarken seçilseydi, küçükken açılıp sonradan büyüyen program
                         // hiç balina olamazdı. Sürü üyeleri sardalya kalır.
-                        let now = if f.school { f.species } else { species_now(f.species, e.category, &e.name, e.mem_mb) };
+                        let now = if f.school {
+                            f.species
+                        } else {
+                            species_now(f.species, e.category, &e.name, e.mem_mb)
+                        };
                         if now != f.species {
                             f.species = now;
                             let beh = &self.species[now.index()].beh;
                             // Model değişir ama boy sıçramaz: yeni tür eski boydan başlar, hedefine
                             // doğru büyür ya da küçülür. Yalnızca yeni türün sınırlarına çekilir.
-                            f.len = f.len.clamp(beh.base_len * beh.min_scale, beh.base_len * beh.max_scale);
+                            f.len = f
+                                .len
+                                .clamp(beh.base_len * beh.min_scale, beh.base_len * beh.max_scale);
                             // Yeni türün gezdiği derinliğe gitsin diye hedefi hemen yenilenir.
                             f.goal_timer = 0.0;
                             f.glow = 3.5;
@@ -361,6 +472,8 @@ impl World {
                         let sp = &self.species[f.species.index()];
                         f.target_len = target_len(sp, e.mem_mb);
                         f.activity = lerp(f.activity, activity_for(e.cpu), 0.6);
+                        f.disk_activity = lerp(f.disk_activity, disk_activity_for(e.disk_pct), 0.5);
+                        f.home[2] = lerp(0.18, 0.96, f.disk_activity);
                         for c in &e.fresh {
                             if f.pending_flags.len() < 4 {
                                 f.pending_flags.push(*c);
@@ -389,7 +502,11 @@ impl World {
             let o = self.rng.in_sphere() * 0.45;
             self.bubbles.push(Bubble {
                 pos: at + o,
-                vel: Vec3::new(self.rng.sym() * 0.15, -self.rng.range(0.35, 0.6), self.rng.sym() * 0.1),
+                vel: Vec3::new(
+                    self.rng.sym() * 0.15,
+                    -self.rng.range(0.35, 0.6),
+                    self.rng.sym() * 0.1,
+                ),
                 r: self.rng.range(0.05, 0.085),
                 cell: -1,
                 age: 0.0,
@@ -417,12 +534,29 @@ impl World {
         }
     }
 
+    /// One bubble from the top of a growing disk rock; `spread` is the horizontal scatter.
+    pub fn rock_bubble(&mut self, top: Vec3, spread: f32) {
+        let o = Vec3::new(self.rng.sym() * spread, 0.0, self.rng.sym() * spread * 0.5);
+        let r = self.rng.range(0.04, 0.1);
+        self.plain_bubble(top + o, r);
+    }
+
     fn plain_bubble(&mut self, pos: Vec3, r: f32) {
         if self.bubbles.len() >= MAX_BUBBLES {
             return;
         }
         let phase = self.rng.range(0.0, TAU);
-        self.bubbles.push(Bubble { pos, vel: Vec3::new(0.0, 0.6 + r * 6.0, 0.0), r, cell: -1, age: 0.0, life: 60.0, phase, kind: BubbleKind::Plain, pop: 0.0 });
+        self.bubbles.push(Bubble {
+            pos,
+            vel: Vec3::new(0.0, 0.6 + r * 6.0, 0.0),
+            r,
+            cell: -1,
+            age: 0.0,
+            life: 60.0,
+            phase,
+            kind: BubbleKind::Plain,
+            pop: 0.0,
+        });
     }
 
     pub fn update(&mut self, dt: f32, flag_cell: FlagLookup) {
@@ -435,7 +569,11 @@ impl World {
         let t = self.time;
         self.cpu_smooth = lerp(self.cpu_smooth, self.snapshot.cpu_total, damp(0.5, dt));
         if self.snapshot.mem_total_gb > 0.0 {
-            self.mem_smooth = lerp(self.mem_smooth, self.snapshot.mem_used_gb / self.snapshot.mem_total_gb, damp(0.5, dt));
+            self.mem_smooth = lerp(
+                self.mem_smooth,
+                self.snapshot.mem_used_gb / self.snapshot.mem_total_gb,
+                damp(0.5, dt),
+            );
         }
 
         // Sürünün ortak hedefi yavaşça gezer.
@@ -449,7 +587,13 @@ impl World {
         let n = self.fish.len();
         // (istenen yön, istenen hız, dönüş çarpanı)
         let mut steer: Vec<(Vec3, f32, f32)> = Vec::with_capacity(n);
-        let food: Vec<(usize, Vec3)> = self.bubbles.iter().enumerate().filter(|(_, b)| b.kind == BubbleKind::Food && b.pop == 0.0).map(|(i, b)| (i, b.pos)).collect();
+        let food: Vec<(usize, Vec3)> = self
+            .bubbles
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.kind == BubbleKind::Food && b.pop == 0.0)
+            .map(|(i, b)| (i, b.pos))
+            .collect();
         for i in 0..n {
             let f = &self.fish[i];
             let sp = &self.species[f.species.index()];
@@ -462,7 +606,11 @@ impl World {
 
             if f.state == State::Leaving {
                 let side = if f.pos.x >= 0.0 { 1.0 } else { -1.0 };
-                steer.push((Vec3::new(side, 0.05, -0.1).normalize(), beh.speed_max * f.len * 1.5, 1.5));
+                steer.push((
+                    Vec3::new(side, 0.05, -0.1).normalize(),
+                    beh.speed_max * f.len * 1.5,
+                    1.5,
+                ));
                 continue;
             }
 
@@ -497,9 +645,16 @@ impl World {
                 }
                 // Ayrılma: çarpışmamak için.
                 // Küçük balık büyüğe yol verir; büyük balık küçüğü pek umursamaz.
-                let range = if f.school && o.school { 0.42 * (f.len + o.len) } else { (f.len + o.len) * 0.36 + 0.25 };
+                let range = if f.school && o.school {
+                    0.42 * (f.len + o.len)
+                } else {
+                    (f.len + o.len) * 0.36 + 0.25
+                };
                 if dist < range {
-                    push += d / dist * ((range - dist) / range) * (o.len / f.len).clamp(0.25, 3.0) * 2.4;
+                    push += d / dist
+                        * ((range - dist) / range)
+                        * (o.len / f.len).clamp(0.25, 3.0)
+                        * 2.4;
                 }
                 // Yırtıcıdan kaçış.
                 let osp = &self.species[o.species.index()];
@@ -524,7 +679,8 @@ impl World {
             if near > 0.0 {
                 let center = coh / near;
                 let w = beh.schooling;
-                dir += (center - f.pos).normalize_or_zero() * 0.55 * w + (ali / near).normalize_or_zero() * 0.9 * w;
+                dir += (center - f.pos).normalize_or_zero() * 0.55 * w
+                    + (ali / near).normalize_or_zero() * 0.9 * w;
             }
             dir += push;
 
@@ -560,10 +716,20 @@ impl World {
                 let lim = (hw * 0.95 - f.len * 0.45).max(1.0);
                 let over = probe.x.abs().max(f.pos.x.abs()) - lim;
                 if over > 0.0 {
-                    let side = if probe.x.abs() > f.pos.x.abs() { probe.x.signum() } else { f.pos.x.signum() };
+                    let side = if probe.x.abs() > f.pos.x.abs() {
+                        probe.x.signum()
+                    } else {
+                        f.pos.x.signum()
+                    };
                     dir.x -= side * over * 2.0;
                     edge += over * 0.3;
                 }
+                let target_z = lerp(
+                    beh.z_range.0,
+                    beh.z_range.1,
+                    lerp(0.18, 0.96, f.disk_activity),
+                );
+                dir.z += (target_z - f.pos.z).clamp(-3.0, 3.0) * 0.22;
                 let far = probe.z.max(f.pos.z) - (beh.z_range.1 + 0.3);
                 if far > 0.0 {
                     dir.z -= far * 1.2;
@@ -591,12 +757,20 @@ impl World {
             let max_pitch = if f.len > 3.0 { 0.28 } else { 0.6 };
             let horiz = Vec2::new(dir.x, dir.z).length().max(1e-4);
             let pitch = (dir.y / horiz).atan().clamp(-max_pitch, max_pitch);
-            dir = Vec3::new(dir.x / horiz * pitch.cos(), pitch.sin(), dir.z / horiz * pitch.cos());
+            dir = Vec3::new(
+                dir.x / horiz * pitch.cos(),
+                pitch.sin(),
+                dir.z / horiz * pitch.cos(),
+            );
 
             let vary = 0.82 + 0.36 * vnoise2(t * 0.13 + (f.seed & 1023) as f32, 3.7, f.seed);
             let cruise = lerp(beh.speed_idle, beh.speed_max, f.activity) * f.len * vary;
             let cap = beh.speed_max * f.len * 1.25;
-            steer.push((dir, (cruise * speed_k).min(cap.max(cruise)), 1.0 + 0.6 * edge.min(1.0)));
+            steer.push((
+                dir,
+                (cruise * speed_k).min(cap.max(cruise)),
+                1.0 + 0.6 * edge.min(1.0),
+            ));
         }
 
         // --- Hareket ve canlandırma -------------------------------------------------
@@ -629,18 +803,36 @@ impl World {
             let gain = (response / 4.0).min(2.2);
             // Sağa-sola dönüş ile yukarı-aşağı eğilme ayrı ayrı yapılır. Tek bir "en kısa yol"
             // dönüşü, geri dönen balığı dikine takla attırırdı; gerçek balık yatay döner.
-            let max_pitch = if f.burst > 0.0 { 0.8 } else if f.len > 3.0 { 0.28 } else { 0.6 };
+            let max_pitch = if f.burst > 0.0 {
+                0.8
+            } else if f.len > 3.0 {
+                0.28
+            } else {
+                0.6
+            };
             let yaw0 = f.fwd.z.atan2(f.fwd.x);
             let pitch0 = f.fwd.y.clamp(-1.0, 1.0).asin();
             let dyaw = wrap_angle(want.z.atan2(want.x) - yaw0);
             let dpitch = want.y.clamp(-1.0, 1.0).asin().clamp(-max_pitch, max_pitch) - pitch0;
             let ang = dyaw.abs().max(dpitch.abs());
-            f.yaw_rate = lerp(f.yaw_rate, (dyaw * gain).clamp(-max_turn, max_turn), damp(response, dt));
-            f.pitch_rate = lerp(f.pitch_rate, (dpitch * gain).clamp(-max_turn * 0.7, max_turn * 0.7), damp(response, dt));
+            f.yaw_rate = lerp(
+                f.yaw_rate,
+                (dyaw * gain).clamp(-max_turn, max_turn),
+                damp(response, dt),
+            );
+            f.pitch_rate = lerp(
+                f.pitch_rate,
+                (dpitch * gain).clamp(-max_turn * 0.7, max_turn * 0.7),
+                damp(response, dt),
+            );
             let yaw = yaw0 + f.yaw_rate * dt;
             let bound = max_pitch.max(pitch0.abs());
             let pitch = (pitch0 + f.pitch_rate * dt).clamp(-bound, bound);
-            f.fwd = Vec3::new(pitch.cos() * yaw.cos(), pitch.sin(), pitch.cos() * yaw.sin());
+            f.fwd = Vec3::new(
+                pitch.cos() * yaw.cos(),
+                pitch.sin(),
+                pitch.cos() * yaw.sin(),
+            );
             // Artı değer: balık kendi sağına dönüyor.
             let turn = f.yaw_rate;
 
@@ -657,14 +849,21 @@ impl World {
             f.phase = (f.phase + TAU * beat * dt) % (TAU * 64.0);
             let max_abs = beh.speed_max * f.len;
             let surge = ((f.speed - prev_speed) / dt / max_abs.max(0.1)).max(0.0);
-            let effort = (0.42 + 0.7 * (f.speed / max_abs.max(0.1)).min(1.3) + 0.5 * surge.min(1.5)).min(1.5);
+            let effort =
+                (0.42 + 0.7 * (f.speed / max_abs.max(0.1)).min(1.3) + 0.5 * surge.min(1.5))
+                    .min(1.5);
             f.effort = lerp(f.effort, effort, damp(4.0, dt));
             let curvature = (turn * f.len / f.speed.max(0.25 * f.len)).clamp(-1.5, 1.5);
             f.bend = lerp(f.bend, curvature, damp(5.0, dt));
             f.roll = lerp(f.roll, (turn * 0.28).clamp(-0.5, 0.5), damp(3.0, dt));
             let scull = 2.2 + 3.5 * (1.0 - (f.speed / max_abs.max(0.1)).min(1.0));
             f.pect += scull * dt;
-            let lit = Some(f.id) == self.hovered || f.glow > 0.0 || self.highlight.map(|c| f.info.countries.iter().any(|x| x.0 == c)).unwrap_or(false);
+            let lit = Some(f.id) == self.hovered
+                || f.glow > 0.0
+                || self
+                    .highlight
+                    .map(|c| f.info.countries.iter().any(|x| x.0 == c))
+                    .unwrap_or(false);
             let target_hover = if lit { 1.0 } else { 0.0 };
             f.hover = lerp(f.hover, target_hover, damp(9.0, dt));
 
@@ -684,7 +883,11 @@ impl World {
                     if f.school {
                         // Sürü üyeleri ortak hedefin çevresinde kendi yerlerini korur.
                         let h = f.seed as f32 * 0.001;
-                        let off = Vec3::new((h * 1.3 + t * 0.21).sin(), (h * 2.1 + t * 0.17).sin() * 0.55, (h * 1.7 + t * 0.19).cos() * 0.8) * 2.1;
+                        let off = Vec3::new(
+                            (h * 1.3 + t * 0.21).sin(),
+                            (h * 2.1 + t * 0.17).sin() * 0.55,
+                            (h * 1.7 + t * 0.19).cos() * 0.8,
+                        ) * 2.1;
                         f.goal = self.school_goal + off;
                     } else {
                         // Hedef, balığın dönüş çemberinin içinde ve yanında/arkasında kalıyorsa balık
@@ -714,7 +917,8 @@ impl World {
                     if f.bubble_timer <= 0.0 {
                         // Bağlantısı çok olan daha sık baloncuk çıkarır.
                         let total: u32 = f.info.countries.iter().map(|c| c.1).sum();
-                        let mut pick = (hash_u32(f.seed ^ (t * 1000.0) as u32) % total.max(1)) as i64;
+                        let mut pick =
+                            (hash_u32(f.seed ^ (t * 1000.0) as u32) % total.max(1)) as i64;
                         let mut code = f.info.countries[0].0;
                         for (c, k) in &f.info.countries {
                             pick -= *k as i64;
@@ -724,7 +928,8 @@ impl World {
                             }
                         }
                         emit.push((mouth, code, f.len));
-                        f.bubble_timer = (9.0 / (total as f32).sqrt().max(1.0)).clamp(2.2, 9.0) * (0.7 + 0.6 * hash2(f.id as i32, (t * 10.0) as i32, 5));
+                        f.bubble_timer = (9.0 / (total as f32).sqrt().max(1.0)).clamp(2.2, 9.0)
+                            * (0.7 + 0.6 * hash2(f.id as i32, (t * 10.0) as i32, 5));
                     }
                 }
                 // İşlemciyi yoran program "soluk soluğa" kalır: solungaçlardan küçük kabarcıklar.
@@ -732,7 +937,10 @@ impl World {
                     f.exhaust_timer -= dt * (f.activity - 0.3) * 3.0;
                     if f.exhaust_timer <= 0.0 {
                         f.exhaust_timer = 0.35;
-                        exhaust.push((f.pos + f.fwd * f.len * 0.25 + Vec3::Y * f.len * 0.05, (0.02 + f.len * 0.012).min(0.07)));
+                        exhaust.push((
+                            f.pos + f.fwd * f.len * 0.25 + Vec3::Y * f.len * 0.05,
+                            (0.02 + f.len * 0.012).min(0.07),
+                        ));
                     }
                 }
             }
@@ -741,10 +949,21 @@ impl World {
         for i in new_goals {
             let (si, len, is_clown, home, pos, fwd) = {
                 let f = &self.fish[i];
-                (f.species.index(), f.len, f.species == SpeciesId::Clown, f.home, f.pos, f.fwd)
+                (
+                    f.species.index(),
+                    f.len,
+                    f.species == SpeciesId::Clown,
+                    f.home,
+                    f.pos,
+                    f.fwd,
+                )
             };
             // Palyaço balıkları anemondan pek uzaklaşmaz.
-            let around = if is_clown && self.rng.chance(0.8) { Some((self.anemone, 2.6)) } else { None };
+            let around = if is_clown && self.rng.chance(0.8) {
+                Some((self.anemone, 2.6))
+            } else {
+                None
+            };
             // Birkaç aday arasından, yeterince uzakta ve balığın önüne düşen seçilir. Böylece
             // balık olduğu yerde dönüp durmaz; özellikle büyük balıklar uzun yaylar çizer.
             let min_dist = (len * 0.9).max(3.0);
@@ -754,7 +973,11 @@ impl World {
                 let g = self.pick_goal(si, len, around, Some(home));
                 let to = g - pos;
                 let dist = to.length();
-                let ahead = if dist > 1e-3 { fwd.dot(to / dist) } else { -1.0 };
+                let ahead = if dist > 1e-3 {
+                    fwd.dot(to / dist)
+                } else {
+                    -1.0
+                };
                 let mut score = ahead * turn_weight + dist.min(12.0) / 12.0;
                 if dist < min_dist {
                     score -= 2.0;
@@ -777,11 +1000,23 @@ impl World {
             let cell = flag_cell(code);
             let r = (0.17 + len * 0.035).min(0.36) * self.rng.range(0.9, 1.1);
             let phase = self.rng.range(0.0, TAU);
-            self.bubbles.push(Bubble { pos, vel: Vec3::new(0.0, 0.5, 0.0), r, cell, age: 0.0, life: 60.0, phase, kind: BubbleKind::Flag, pop: 0.0 });
+            self.bubbles.push(Bubble {
+                pos,
+                vel: Vec3::new(0.0, 0.5, 0.0),
+                r,
+                cell,
+                age: 0.0,
+                life: 60.0,
+                phase,
+                kind: BubbleKind::Flag,
+                pop: 0.0,
+            });
         }
         for (pos, r) in exhaust {
             self.plain_bubble(pos, r);
         }
+
+        self.resolve_overlaps();
 
         // Görüş alanından çıkan ayrılmış balıklar silinir.
         let view = &self.view;
@@ -797,9 +1032,17 @@ impl World {
         self.vent_timer -= dt;
         if self.vent_timer <= 0.0 {
             self.vent_timer = self.rng.range(0.12, 0.6);
-            let vents = [Vec3::new(-6.2, 0.0, -7.0), Vec3::new(8.6, 0.0, -9.5), Vec3::new(1.0, 0.0, -13.0)];
+            let vents = [
+                Vec3::new(-6.2, 0.0, -7.0),
+                Vec3::new(8.6, 0.0, -9.5),
+                Vec3::new(1.0, 0.0, -13.0),
+            ];
             let v = vents[self.rng.below(vents.len())];
-            let p = Vec3::new(v.x + self.rng.sym() * 0.15, floor_height(v.x, v.z) + 0.05, v.z + self.rng.sym() * 0.15);
+            let p = Vec3::new(
+                v.x + self.rng.sym() * 0.15,
+                floor_height(v.x, v.z) + 0.05,
+                v.z + self.rng.sym() * 0.15,
+            );
             let r = self.rng.range(0.02, 0.06);
             self.plain_bubble(p, r);
         }
@@ -815,7 +1058,11 @@ impl World {
             }
             match b.kind {
                 BubbleKind::Food => {
-                    b.vel.x = lerp(b.vel.x, current * 0.25 + (t * 1.3 + b.phase).sin() * 0.1, damp(1.0, dt));
+                    b.vel.x = lerp(
+                        b.vel.x,
+                        current * 0.25 + (t * 1.3 + b.phase).sin() * 0.1,
+                        damp(1.0, dt),
+                    );
                     let floor = floor_height(b.pos.x, b.pos.z) + b.r;
                     if b.pos.y > floor {
                         b.pos += b.vel * dt;
@@ -824,7 +1071,9 @@ impl World {
                         b.life = b.life.min(b.age + 7.0);
                     }
                     for f in &self.fish {
-                        if f.len < 5.0 && (f.pos + f.fwd * f.len * 0.46).distance(b.pos) < 0.12 + f.len * 0.1 {
+                        if f.len < 5.0
+                            && (f.pos + f.fwd * f.len * 0.46).distance(b.pos) < 0.12 + f.len * 0.1
+                        {
                             eaten.push(bi);
                             break;
                         }
@@ -879,45 +1128,105 @@ impl World {
         smoothstep(0.72, 0.97, self.mem_smooth)
     }
 
-    pub fn fish_instances(&self) -> Vec<Vec<FishInstance>> {
-        let mut lists: Vec<Vec<FishInstance>> = vec![Vec::new(); ALL_SPECIES.len()];
+    /// Refills `lists` (one Vec per species) in place, reusing the allocations of the last frame.
+    /// Hard body separation after integration: steering alone lets fast/long fish slide through
+    /// each other. Each body is a segment along `fwd` (about 80% of its length) with a radius of
+    /// ~13% of its length; overlapping pairs are pushed apart along the closest-point normal,
+    /// the smaller fish moving more. ponytail: O(n^2), fine for the ~100 fish cap.
+    fn resolve_overlaps(&mut self) {
+        let n = self.fish.len();
+        for i in 0..n {
+            for j in i + 1..n {
+                let (a, b) = (&self.fish[i], &self.fish[j]);
+                if a.state == State::Leaving || b.state == State::Leaving {
+                    continue;
+                }
+                let (ha, hb) = (a.fwd * a.len * 0.4, b.fwd * b.len * 0.4);
+                let (pa, pb) = closest_points(a.pos - ha, a.pos + ha, b.pos - hb, b.pos + hb);
+                let d = pa - pb;
+                let dist = d.length();
+                let min = (a.len + b.len) * 0.13;
+                if dist >= min {
+                    continue;
+                }
+                let normal = if dist > 1e-4 { d / dist } else { Vec3::Y };
+                let over = min - dist;
+                // Lighter (shorter) fish gets pushed more.
+                let wa = b.len / (a.len + b.len);
+                self.fish[i].pos += normal * over * wa;
+                self.fish[j].pos -= normal * over * (1.0 - wa);
+            }
+        }
+    }
+
+    pub fn fish_instances(&self, lists: &mut Vec<Vec<FishInstance>>) {
+        lists.resize_with(ALL_SPECIES.len(), Vec::new);
+        lists.iter_mut().for_each(Vec::clear);
         for f in &self.fish {
             let right0 = f.fwd.cross(Vec3::Y).normalize_or_zero();
             let up0 = right0.cross(f.fwd);
             let up = up0 * f.roll.cos() + right0 * f.roll.sin();
             let sp = &self.species[f.species.index()];
             // Balina ve vatoz dönerken gövdelerini daha az büker.
-            let bend = if sp.swim.mode == SwimMode::Lateral { f.bend } else { f.bend * 0.5 };
-            lists[f.species.index()].push(FishInstance::new(f.pos, f.fwd, up, f.len, [f.phase, f.effort, bend, f.pect], [f.tint[0], f.tint[1], f.tint[2], f.hover]));
+            let bend = if sp.swim.mode == SwimMode::Lateral {
+                f.bend
+            } else {
+                f.bend * 0.5
+            };
+            lists[f.species.index()].push(FishInstance::new(
+                f.pos,
+                f.fwd,
+                up,
+                f.len,
+                [f.phase, f.effort, bend, f.pect],
+                [f.tint[0], f.tint[1], f.tint[2], f.hover],
+            ));
         }
-        lists
     }
 
-    pub fn bubble_instances(&self) -> Vec<BubbleInstance> {
-        self.bubbles
-            .iter()
-            .map(|b| {
-                let fade_in = smoothstep(0.0, 0.25, b.age);
-                let (r, alpha) = if b.pop > 0.0 { (b.r * (1.0 + 0.5 * b.pop), (1.0 - b.pop).max(0.0)) } else { (b.r * (0.5 + 0.5 * fade_in), 1.0) };
-                BubbleInstance { pos_r: [b.pos.x, b.pos.y, b.pos.z, r], par: [b.cell as f32, alpha, b.phase, if b.kind == BubbleKind::Food { 1.0 } else { 0.0 }] }
-            })
-            .collect()
+    pub fn bubble_instances(&self, out: &mut Vec<BubbleInstance>) {
+        out.clear();
+        out.extend(self.bubbles.iter().map(|b| {
+            let fade_in = smoothstep(0.0, 0.25, b.age);
+            let (r, alpha) = if b.pop > 0.0 {
+                (b.r * (1.0 + 0.5 * b.pop), (1.0 - b.pop).max(0.0))
+            } else {
+                (b.r * (0.5 + 0.5 * fade_in), 1.0)
+            };
+            BubbleInstance {
+                pos_r: [b.pos.x, b.pos.y, b.pos.z, r],
+                par: [
+                    b.cell as f32,
+                    alpha,
+                    b.phase,
+                    if b.kind == BubbleKind::Food { 1.0 } else { 0.0 },
+                ],
+            }
+        }));
     }
 
     /// Fare imlecinin altındaki balığı bulur (kameraya en yakın olanı).
     pub fn pick(&self, cam: &Camera, px: f32, py: f32, w: f32, h: f32) -> Option<u32> {
         let mut best: Option<(f32, u32)> = None;
         for f in &self.fish {
-            let Some((c, depth)) = cam.project(f.pos, w, h) else { continue };
+            let Some((c, depth)) = cam.project(f.pos, w, h) else {
+                continue;
+            };
             let px_per_unit = h / (2.0 * depth * (cam.fov_y * 0.5).tan());
             // Balığın ekrandaki izdüşümü: boyu yönüne göre kısalır.
             let along = Vec2::new(f.fwd.dot(cam.right()), -f.fwd.dot(cam.up()));
             let half_len = (f.len * 0.5 * px_per_unit * along.length()).max(9.0);
             let half_h = (f.len * 0.17 * px_per_unit).max(9.0);
-            let axis = if along.length() > 0.05 { along.normalize() } else { Vec2::X };
+            let axis = if along.length() > 0.05 {
+                along.normalize()
+            } else {
+                Vec2::X
+            };
             let d = Vec2::new(px - c.x, py - c.y);
             let (lx, ly) = (d.dot(axis), d.dot(Vec2::new(-axis.y, axis.x)));
-            if (lx / (half_len + 4.0)).powi(2) + (ly / (half_h + 4.0)).powi(2) <= 1.0 && best.map(|b| depth < b.0).unwrap_or(true) {
+            if (lx / (half_len + 4.0)).powi(2) + (ly / (half_h + 4.0)).powi(2) <= 1.0
+                && best.map(|b| depth < b.0).unwrap_or(true)
+            {
                 best = Some((depth, f.id));
             }
         }
@@ -939,11 +1248,36 @@ mod tests {
     use crate::sys::demo::Demo;
 
     fn entry(key: &str, cat: Category, mem_mb: f32, cpu: f32) -> ProcEntry {
-        ProcEntry { key: key.to_string(), name: format!("{key}.exe"), detail: String::new(), category: cat, school: false, mem_mb, cpu, procs: 1, pid: 1, conns: 0, countries: Vec::new(), fresh: Vec::new() }
+        ProcEntry {
+            key: key.to_string(),
+            name: format!("{key}.exe"),
+            detail: String::new(),
+            category: cat,
+            school: false,
+            mem_mb,
+            mem_pct: 0.0,
+            cpu,
+            disk_pct: 0.0,
+            procs: 1,
+            pid: 1,
+            conns: 0,
+            countries: Vec::new(),
+            fresh: Vec::new(),
+        }
     }
 
     fn snapshot(entries: Vec<ProcEntry>) -> Snapshot {
-        Snapshot { entries, cpu_total: 10.0, mem_used_gb: 8.0, mem_total_gb: 16.0, proc_count: 10, conn_count: 0 }
+        Snapshot {
+            entries,
+            cpu_total: 10.0,
+            mem_used_gb: 8.0,
+            mem_total_gb: 16.0,
+            proc_count: 10,
+            conn_count: 0,
+            load: None,
+            ncpu: 0,
+            hosts: Vec::new(),
+        }
     }
 
     fn run(world: &mut World, seconds: f32) {
@@ -954,34 +1288,82 @@ mod tests {
 
     #[test]
     fn programs_map_to_the_promised_species() {
-        assert_eq!(species_for(Category::Browser, "chrome.exe", 300.0), SpeciesId::Whale);
-        assert_eq!(species_for(Category::Security, "MsMpEng.exe", 300.0), SpeciesId::Shark);
-        assert_eq!(species_for(Category::SystemHost, "svchost.exe", 20.0), SpeciesId::Sardine);
+        assert_eq!(
+            species_for(Category::Browser, "chrome.exe", 300.0),
+            SpeciesId::Whale
+        );
+        assert_eq!(
+            species_for(Category::Security, "MsMpEng.exe", 300.0),
+            SpeciesId::Shark
+        );
+        assert_eq!(
+            species_for(Category::SystemHost, "svchost.exe", 20.0),
+            SpeciesId::Sardine
+        );
         // Çok bellek kullanan sıradan bir program da balinadır; sistem ve güvenlik süreçleri değil.
-        assert_eq!(species_for(Category::Dev, "code.exe", 3000.0), SpeciesId::Whale);
-        assert_eq!(species_for(Category::Dev, "code.exe", 500.0), SpeciesId::Bonito);
-        assert_eq!(species_for(Category::Security, "MsMpEng.exe", 3000.0), SpeciesId::Shark);
-        assert_eq!(species_for(Category::Core, "Memory Compression", 3000.0), SpeciesId::Grouper);
+        assert_eq!(
+            species_for(Category::Dev, "code.exe", 3000.0),
+            SpeciesId::Whale
+        );
+        assert_eq!(
+            species_for(Category::Dev, "code.exe", 500.0),
+            SpeciesId::Bonito
+        );
+        assert_eq!(
+            species_for(Category::Security, "MsMpEng.exe", 3000.0),
+            SpeciesId::Shark
+        );
+        assert_eq!(
+            species_for(Category::Core, "Memory Compression", 3000.0),
+            SpeciesId::Grouper
+        );
     }
 
     #[test]
     fn memory_sets_size_and_cpu_sets_speed() {
         let sp = species(SpeciesId::Bream);
-        let sizes: Vec<f32> = [20.0, 100.0, 400.0, 1500.0].iter().map(|m| target_len(&sp, *m)).collect();
-        assert!(sizes.windows(2).all(|w| w[1] > w[0]), "bellek arttıkça boy büyümeli: {sizes:?}");
-        assert!((target_len(&sp, BASE_MB) - sp.beh.base_len).abs() < 1e-4, "50 MB = türün temel boyu");
+        let sizes: Vec<f32> = [20.0, 100.0, 400.0, 1500.0]
+            .iter()
+            .map(|m| target_len(&sp, *m))
+            .collect();
+        assert!(
+            sizes.windows(2).all(|w| w[1] > w[0]),
+            "bellek arttıkça boy büyümeli: {sizes:?}"
+        );
+        assert!(
+            (target_len(&sp, BASE_MB) - sp.beh.base_len).abs() < 1e-4,
+            "50 MB = türün temel boyu"
+        );
         assert!(activity_for(0.0) < 0.01 && activity_for(5.0) > 0.3 && activity_for(50.0) > 0.95);
 
         // Aynı türden iki balık: işlemciyi kullanan belirgin biçimde hızlı yüzer.
         let mut world = World::new(3, 16.0 / 9.0, Vec::new(), Vec3::new(4.4, -4.0, -3.4));
-        world.apply_snapshot(snapshot(vec![entry("tembel", Category::Office, 100.0, 0.0), entry("caliskan", Category::Office, 100.0, 40.0)]));
+        world.apply_snapshot(snapshot(vec![
+            entry("tembel", Category::Office, 100.0, 0.0),
+            entry("caliskan", Category::Office, 100.0, 40.0),
+        ]));
         let (mut slow, mut fast) = (0.0, 0.0);
         for _ in 0..900 {
             world.update(1.0 / 30.0, &mut |_| 0);
-            slow += world.fish.iter().find(|f| f.info.key == "tembel").unwrap().speed;
-            fast += world.fish.iter().find(|f| f.info.key == "caliskan").unwrap().speed;
+            slow += world
+                .fish
+                .iter()
+                .find(|f| f.info.key == "tembel")
+                .unwrap()
+                .speed;
+            fast += world
+                .fish
+                .iter()
+                .find(|f| f.info.key == "caliskan")
+                .unwrap()
+                .speed;
         }
-        assert!(fast > slow * 2.0, "ortalama hız: boşta {:.2}, yüklü {:.2}", slow / 900.0, fast / 900.0);
+        assert!(
+            fast > slow * 2.0,
+            "ortalama hız: boşta {:.2}, yüklü {:.2}",
+            slow / 900.0,
+            fast / 900.0
+        );
     }
 
     #[test]
@@ -999,11 +1381,25 @@ mod tests {
                 continue;
             }
             for f in world.fish.iter().filter(|f| f.state == State::Roaming) {
-                assert!(f.pos.is_finite() && f.fwd.is_finite() && f.speed.is_finite(), "{}: sayı bozuldu", f.info.key);
+                assert!(
+                    f.pos.is_finite() && f.fwd.is_finite() && f.speed.is_finite(),
+                    "{}: sayı bozuldu",
+                    f.info.key
+                );
                 // Dikine takla yok: balık hiçbir zaman dimdik yukarı ya da aşağı bakmaz.
                 assert!(f.fwd.y.abs() < 0.75, "{} dikleşti: {:?}", f.info.key, f.fwd);
-                assert!(f.pos.y < SURFACE_Y + 0.2, "{} sudan çıktı: {:?}", f.info.key, f.pos);
-                assert!(f.pos.y > floor_height(f.pos.x, f.pos.z) - 0.5, "{} kuma gömüldü: {:?}", f.info.key, f.pos);
+                assert!(
+                    f.pos.y < SURFACE_Y + 0.2,
+                    "{} sudan çıktı: {:?}",
+                    f.info.key,
+                    f.pos
+                );
+                assert!(
+                    f.pos.y > floor_height(f.pos.x, f.pos.z) - 0.5,
+                    "{} kuma gömüldü: {:?}",
+                    f.info.key,
+                    f.pos
+                );
                 let (hw, _) = world.view.half_extent(f.pos.z);
                 let out = f.pos.x.abs() - hw;
                 if out > worst.0 {
@@ -1012,7 +1408,12 @@ mod tests {
             }
         }
         // Gövdenin ortası görüş alanının kenarından en çok birkaç birim taşabilir (ağır dönen balina).
-        assert!(worst.0 < 4.0, "{} görüş alanından {:.1} birim taştı", worst.1, worst.0);
+        assert!(
+            worst.0 < 4.0,
+            "{} görüş alanından {:.1} birim taştı",
+            worst.1,
+            worst.0
+        );
     }
 
     #[test]
@@ -1043,7 +1444,11 @@ mod tests {
             if step < 20 * 30 {
                 continue;
             }
-            for f in world.fish.iter().filter(|f| f.state == State::Roaming && !f.school && f.len > 4.0) {
+            for f in world
+                .fish
+                .iter()
+                .filter(|f| f.state == State::Roaming && !f.school && f.len > 4.0)
+            {
                 let t = tracks.entry(f.info.key.clone()).or_default();
                 if t.last_step + 1 != step {
                     // İzleme kesildi (balık küçüldü ya da yeni geldi): baştan başla.
@@ -1079,9 +1484,23 @@ mod tests {
                 continue;
             }
             checked += 1;
-            assert!((t.goals as f32) < 25.0 * minutes, "{key}: {:.1} dakikada {} kez hedef değiştirdi", minutes, t.goals);
-            assert!((t.reversals as f32) < 30.0 * minutes, "{key}: {:.1} dakikada {} kez dönüş yönü değiştirdi", minutes, t.reversals);
-            assert!(t.jump < 8.0, "{key}: dönüş hızı bir karede {:.1} rad/sn² sıçradı", t.jump);
+            assert!(
+                (t.goals as f32) < 25.0 * minutes,
+                "{key}: {:.1} dakikada {} kez hedef değiştirdi",
+                minutes,
+                t.goals
+            );
+            assert!(
+                (t.reversals as f32) < 30.0 * minutes,
+                "{key}: {:.1} dakikada {} kez dönüş yönü değiştirdi",
+                minutes,
+                t.reversals
+            );
+            assert!(
+                t.jump < 8.0,
+                "{key}: dönüş hızı bir karede {:.1} rad/sn² sıçradı",
+                t.jump
+            );
         }
         assert!(checked >= 2, "sınanacak büyük balık çıkmadı ({checked})");
     }
@@ -1096,27 +1515,68 @@ mod tests {
         assert_eq!(world.fish[0].state, State::Roaming);
 
         // Yeni açılan program kenardan girer.
-        world.apply_snapshot(snapshot(vec![entry("eski", Category::Office, 75.0, 1.0), entry("yeni", Category::Media, 40.0, 5.0)]));
-        let newcomer = world.fish.iter().find(|f| f.info.key == "yeni").expect("yeni balık yok");
+        world.apply_snapshot(snapshot(vec![
+            entry("eski", Category::Office, 75.0, 1.0),
+            entry("yeni", Category::Media, 40.0, 5.0),
+        ]));
+        let newcomer = world
+            .fish
+            .iter()
+            .find(|f| f.info.key == "yeni")
+            .expect("yeni balık yok");
         assert_eq!(newcomer.state, State::Entering);
         let (hw, _) = world.view.half_extent(newcomer.pos.z);
-        assert!(newcomer.pos.x.abs() > hw, "yeni balık görüş alanının dışından başlamalı");
+        assert!(
+            newcomer.pos.x.abs() > hw,
+            "yeni balık görüş alanının dışından başlamalı"
+        );
         run(&mut world, 14.0);
-        assert_eq!(world.fish.iter().find(|f| f.info.key == "yeni").unwrap().state, State::Roaming);
+        assert_eq!(
+            world
+                .fish
+                .iter()
+                .find(|f| f.info.key == "yeni")
+                .unwrap()
+                .state,
+            State::Roaming
+        );
 
         // Kapanan program yüzüp gider ve sonunda akvaryumdan çıkar.
         world.apply_snapshot(snapshot(vec![entry("yeni", Category::Media, 40.0, 5.0)]));
-        assert_eq!(world.fish.iter().find(|f| f.info.key == "eski").unwrap().state, State::Leaving);
+        assert_eq!(
+            world
+                .fish
+                .iter()
+                .find(|f| f.info.key == "eski")
+                .unwrap()
+                .state,
+            State::Leaving
+        );
         run(&mut world, 40.0);
-        assert!(world.fish.iter().all(|f| f.info.key != "eski"), "kapanan programın balığı hâlâ burada");
+        assert!(
+            world.fish.iter().all(|f| f.info.key != "eski"),
+            "kapanan programın balığı hâlâ burada"
+        );
         assert_eq!(world.fish.len(), 1);
     }
 
     #[test]
     fn a_program_that_outgrows_the_limit_turns_into_a_whale_and_back() {
         let mut world = World::new(5, 16.0 / 9.0, Vec::new(), Vec3::new(4.4, -4.0, -3.4));
-        let snap = |mem: f32| snapshot(vec![entry("derleyici", Category::Dev, mem, 1.0), entry("tarayici", Category::Browser, 300.0, 1.0), entry("koruyucu", Category::Security, mem, 1.0)]);
-        let fish = |w: &World, key: &str| w.fish.iter().find(|f| f.info.key == key).map(|f| (f.species, f.len)).unwrap();
+        let snap = |mem: f32| {
+            snapshot(vec![
+                entry("derleyici", Category::Dev, mem, 1.0),
+                entry("tarayici", Category::Browser, 300.0, 1.0),
+                entry("koruyucu", Category::Security, mem, 1.0),
+            ])
+        };
+        let fish = |w: &World, key: &str| {
+            w.fish
+                .iter()
+                .find(|f| f.info.key == key)
+                .map(|f| (f.species, f.len))
+                .unwrap()
+        };
         let swim = |w: &mut World, ticks: u32| {
             for _ in 0..ticks {
                 w.update(1.0 / 30.0, &mut |_| 0);
@@ -1133,11 +1593,23 @@ mod tests {
         world.apply_snapshot(snap(2100.0));
         let (species, len) = fish(&world, "derleyici");
         assert_eq!(species, SpeciesId::Whale);
-        assert!((len - before).abs() < 0.05, "boy sıçradı: {before} -> {len}");
-        assert!(world.bubbles.len() >= bubbles + 14, "dönüşümde kabarcık çıkmadı");
-        assert_eq!(world.evolved, vec![("derleyici".to_string(), SpeciesId::Whale)]);
+        assert!(
+            (len - before).abs() < 0.05,
+            "boy sıçradı: {before} -> {len}"
+        );
+        assert!(
+            world.bubbles.len() >= bubbles + 14,
+            "dönüşümde kabarcık çıkmadı"
+        );
+        assert_eq!(
+            world.evolved,
+            vec![("derleyici".to_string(), SpeciesId::Whale)]
+        );
         swim(&mut world, 240);
-        assert!(fish(&world, "derleyici").1 > before * 1.6, "balina büyümedi");
+        assert!(
+            fish(&world, "derleyici").1 > before * 1.6,
+            "balina büyümedi"
+        );
         // Türü belleğe bağlı olmayanlar olduğu gibi kalır.
         assert_eq!(fish(&world, "koruyucu").0, SpeciesId::Shark);
         assert_eq!(fish(&world, "tarayici").0, SpeciesId::Whale);
@@ -1153,9 +1625,35 @@ mod tests {
         let (species, len) = fish(&world, "derleyici");
         assert_eq!(species, SpeciesId::Bonito);
         let bonito = super::species(SpeciesId::Bonito).beh;
-        assert!(len <= bonito.base_len * bonito.max_scale + 1e-3, "palamut balina boyunda kaldı: {len}");
-        assert_eq!(world.evolved, vec![("derleyici".to_string(), SpeciesId::Bonito)]);
+        assert!(
+            len <= bonito.base_len * bonito.max_scale + 1e-3,
+            "palamut balina boyunda kaldı: {len}"
+        );
+        assert_eq!(
+            world.evolved,
+            vec![("derleyici".to_string(), SpeciesId::Bonito)]
+        );
         assert_eq!(fish(&world, "tarayici").0, SpeciesId::Whale);
+    }
+
+    #[test]
+    fn fish_bodies_do_not_overlap() {
+        let mut world = World::new(5, 16.0 / 9.0, Vec::new(), Vec3::new(4.4, -4.0, -3.4));
+        world.apply_snapshot(snapshot(
+            (0..12)
+                .map(|i| entry(&format!("p{i}"), Category::Other, 400.0, 5.0))
+                .collect(),
+        ));
+        run(&mut world, 20.0);
+        let mut worst = 0.0f32;
+        for (i, a) in world.fish.iter().enumerate() {
+            for b in &world.fish[i + 1..] {
+                let (ha, hb) = (a.fwd * a.len * 0.4, b.fwd * b.len * 0.4);
+                let (pa, pb) = closest_points(a.pos - ha, a.pos + ha, b.pos - hb, b.pos + hb);
+                worst = worst.max((a.len + b.len) * 0.13 - pa.distance(pb));
+            }
+        }
+        assert!(worst < 0.05, "fish overlap by {worst}");
     }
 
     #[test]
@@ -1175,15 +1673,44 @@ mod tests {
                 asked.push(code);
                 42
             });
-            seen |= world.bubbles.iter().any(|b| b.kind == BubbleKind::Flag && b.cell == 42);
+            seen |= world
+                .bubbles
+                .iter()
+                .any(|b| b.kind == BubbleKind::Flag && b.cell == 42);
         }
-        assert!(asked.contains(&crate::sys::cc("DE")) && asked.contains(&crate::sys::cc("TR")), "sorulan ülkeler: {asked:?}");
+        assert!(
+            asked.contains(&crate::sys::cc("DE")) && asked.contains(&crate::sys::cc("TR")),
+            "sorulan ülkeler: {asked:?}"
+        );
         assert!(seen, "bayraklı baloncuk hiç görünmedi");
         // Baloncuklar yükselir ve yüzeyde patlar: sonsuza dek birikmezler.
         for _ in 0..3000 {
             world.update(1.0 / 30.0, &mut |_| 42);
         }
-        assert!(world.bubbles.len() < 40, "baloncuklar birikiyor: {}", world.bubbles.len());
+        // Disk depth keeps idle fish deeper, so bubbles rise longer: steady state ~40-46 (was <40),
+        // stable over 12000 ticks. 80 still catches real accumulation (MAX_BUBBLES is 420).
+        assert!(
+            world.bubbles.len() < 80,
+            "baloncuklar birikiyor: {}",
+            world.bubbles.len()
+        );
         assert!(world.bubbles.iter().all(|b| b.pos.y <= SURFACE_Y + 0.1));
+    }
+
+    #[test]
+    fn pick_hits_the_fish_under_the_cursor_and_misses_empty_water() {
+        let mut world = World::new(5, 16.0 / 9.0, Vec::new(), Vec3::new(4.4, -4.0, -3.4));
+        world.apply_snapshot(snapshot(vec![entry(
+            "chrome",
+            Category::Browser,
+            400.0,
+            1.0,
+        )]));
+        let (w, h) = (1280.0, 720.0);
+        let cam = crate::scene::Camera::new(w / h, 0.0);
+        let f = &world.fish[0];
+        let (c, _) = cam.project(f.pos, w, h).expect("on screen");
+        assert_eq!(world.pick(&cam, c.x, c.y, w, h), Some(f.id));
+        assert_eq!(world.pick(&cam, 2.0, 2.0, w, h), None);
     }
 }
